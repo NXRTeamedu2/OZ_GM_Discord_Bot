@@ -12,6 +12,7 @@ export function guildStatePaths(guildId) {
   return {
     pendingPath: path.join(dir, "pending-writes.json"),
     dayPath: path.join(dir, "dashboard-day.json"),
+    recordsPath: path.join(dir, "records.sqlite"),
   };
 }
 

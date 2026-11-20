@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { GoogleAuth } from "google-auth-library";
-import { formatSeoulNow, seoulDayKey } from "./format.js";
+import { clockTime, formatSeoulNow, seoulDayKey } from "./format.js";
 import { guildStatePaths } from "./guilds.js";
+import { applyStoredHours, formatWorkMinutes, openRecords, reportKind, workDateFromReport } from "./records.js";
 import { pickPerson } from "./match.js";
 import {
   TASK_READ_LIMIT,
@@ -53,6 +54,8 @@ const DASHBOARD_FIELDS = {
   "판정 시각": "judgedAt",
   "정정 여부": "corrected",
   "불참 여부": "absent",
+  합산시간: "hours",
+  "금주 근무시간": "weekHours",
 };
 const ABSENT = "미출근";
 const FLUSH_WINDOW_MS = 60_000;
@@ -117,6 +120,9 @@ function dashboardValue(person, field) {
 
 function putDashboardFields(row, map, person) {
   for (const [field, index] of Object.entries(map)) {
+    if ((field === "hours" || field === "weekHours") && (person[field] == null || person[field] === "")) {
+      continue;
+    }
     row[index] = dashboardValue(person, field);
   }
 }
@@ -246,7 +252,9 @@ export function createWorkbook(config) {
   const logSpreadsheetId = config.spreadsheetId;
   const dashboardSpreadsheetId = config.dashboardSpreadsheetId || logSpreadsheetId;
   const absenceSpreadsheetId = config.absenceSpreadsheetId || logSpreadsheetId;
-  const { pendingPath, dayPath: statePath } = guildStatePaths(config.guildId || "default");
+  const guildId = config.guildId || "default";
+  const { pendingPath, dayPath: statePath, recordsPath } = guildStatePaths(guildId);
+  const records = openRecords(recordsPath);
   const auth = new GoogleAuth({
     keyFile: config.serviceAccountPath,
     scopes: ["https://www.googleapis.com/auth/spreadsheets"],
@@ -342,6 +350,48 @@ export function createWorkbook(config) {
       dashboardCache = result.people;
     }
     return result.status;
+  }
+
+  function storedHoursPatch(stored) {
+    return {
+      clockIn: stored.clockIn || "-",
+      clockOut: stored.clockOut || "-",
+      judgedAt: stored.judgedAt || "-",
+      corrected: Boolean(stored.corrected),
+      hours: formatWorkMinutes(stored.minutes),
+      weekHours: formatWorkMinutes(stored.weekMinutes),
+      ...(stored.clockOut ? { status: "퇴근" } : stored.clockIn ? { status: "근무중" } : {}),
+    };
+  }
+
+  function rememberWork(logRow, patch, nickname) {
+    if (!logRow) {
+      return null;
+    }
+    const kind = reportKind(logRow[1]);
+    const workDate = workDateFromReport(logRow[6]);
+    if (!kind || !workDate) {
+      return null;
+    }
+    try {
+      return records.recordReport({
+        guildId,
+        name: String(logRow[2] ?? "").trim() || nickname,
+        job: String(logRow[3] ?? ""),
+        reportedAt: String(logRow[0] ?? ""),
+        reportType: String(logRow[1] ?? ""),
+        content: String(logRow[4] ?? ""),
+        workDate,
+        clockTime: clockTime(String(logRow[6] ?? "")),
+        messageUrl: String(logRow[5] ?? ""),
+        reportDate: String(logRow[6] ?? ""),
+        kind,
+        judgedAt: patch?.judgedAt || String(logRow[0] ?? ""),
+      });
+    } catch (error) {
+      console.error(`근무 기록을 저장하지 못했습니다. ${nickname}`, error);
+      return null;
+    }
   }
 
   function replayPatches(people) {
@@ -588,14 +638,20 @@ export function createWorkbook(config) {
 
   async function syncRoster(resetTimes, { write }) {
     const roster = await loadRoster();
+    records.syncPeople(guildId, roster);
     const current = dashboardCache.length > 0 ? dashboardCache : await readDashboardSheet();
+    const today = seoulDayKey();
     const before = JSON.stringify(dashboardCache);
-    dashboardCache = replayPatches(
-      mergeDashboard(roster, current, {
-        resetTimes,
-        absentNames: todayAbsenceNames,
-        now: formatSeoulNow(),
-      }),
+    dashboardCache = applyStoredHours(
+      replayPatches(
+        mergeDashboard(roster, current, {
+          resetTimes,
+          absentNames: todayAbsenceNames,
+          now: formatSeoulNow(),
+        }),
+      ),
+      records.hoursForDate(guildId, today),
+      records.weekHoursForDate(guildId, today),
     );
     if (JSON.stringify(dashboardCache) !== before) {
       rosterDirty = true;
@@ -1009,6 +1065,14 @@ export function createWorkbook(config) {
         attendance = applyToCache(nickname, patch);
         if (attendance === "updated") {
           pending.patches.push({ nickname, patch: { ...patch } });
+        }
+      }
+      const stored = rememberWork(logRow, patch, nickname);
+      if (stored) {
+        const overlaid = applyToCache(nickname, storedHoursPatch(stored));
+        if (overlaid === "updated") {
+          attendance = "updated";
+          pending.patches.push({ nickname, patch: storedHoursPatch(stored) });
         }
       }
       if (logRow) {

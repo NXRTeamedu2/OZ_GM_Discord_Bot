@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { buildModal } from "./modal.js";
 import {
   clockTime,
@@ -17,6 +20,7 @@ import {
   parseTaskSheet,
   taskAllowsClose,
 } from "./reviewer-tasks.js";
+import { applyStoredHours, formatWorkMinutes, nextWorkHours, openRecords, weekRange, workMinutes } from "./records.js";
 import { REPORTS } from "./reports.js";
 
 for (const report of REPORTS) {
@@ -293,6 +297,187 @@ if (decideSaturatedClose({ status: "done", cacheLoadedAt: 1, limitMarkedAt: 2, r
 }
 if (decideSaturatedClose({ status: "pending", cacheLoadedAt: 5, limitMarkedAt: 2, refreshPending: false }) !== "block") {
   throw new Error("갱신 뒤에 남은 작업을 통과시켰습니다.");
+}
+if (workMinutes("09:00", "18:30") !== 570 || formatWorkMinutes(570) !== "9:30") {
+  throw new Error("출근과 마감 시각의 합산이 맞지 않습니다.");
+}
+const fridayWeek = weekRange("2026-11-20");
+const sundayWeek = weekRange("2026-11-22");
+const mondayWeek = weekRange("2026-11-16");
+if (
+  fridayWeek?.start !== "2026-11-16" ||
+  fridayWeek?.end !== "2026-11-22" ||
+  sundayWeek?.start !== fridayWeek.start ||
+  mondayWeek?.end !== fridayWeek.end
+) {
+  throw new Error("금주 범위가 월요일부터 일요일이 아닙니다.");
+}
+const dailyHours = nextWorkHours(null, { kind: "daily", time: "09:00", judgedAt: "2026.11.20 09:00" });
+const closedHours = nextWorkHours(dailyHours, { kind: "close", time: "18:30", judgedAt: "2026.11.20 18:30" });
+if (closedHours.minutes !== 570 || closedHours.clockIn !== "09:00" || closedHours.clockOut !== "18:30") {
+  throw new Error("마감 보고에서 합산시간을 만들지 못했습니다.");
+}
+const correctedHours = nextWorkHours(closedHours, {
+  kind: "correction-daily",
+  time: "10:00",
+  judgedAt: "2026.11.20 19:00",
+});
+if (correctedHours.minutes !== 510 || correctedHours.corrected !== true) {
+  throw new Error("출근 정정이 합산시간에 반영되지 않았습니다.");
+}
+
+const keptHours = dashboardGrid(
+  [
+    ["이름", "합산시간"],
+    ["김근무", "기존"],
+  ],
+  [{ name: "김근무", job: "리뷰어", status: "근무중", clockIn: "09:00", clockOut: "-", judgedAt: "-", corrected: false, absent: false }],
+);
+if (!keptHours || keptHours.rows[0][1] !== "기존") {
+  throw new Error("합산시간이 없는 메모리 값이 시트 칸을 지웠습니다.");
+}
+const writtenHours = dashboardGrid(
+  [
+    ["이름", "합산시간"],
+    ["김근무", "기존"],
+  ],
+  [{ name: "김근무", job: "리뷰어", status: "퇴근", clockIn: "09:00", clockOut: "18:30", judgedAt: "-", corrected: false, absent: false, hours: "9:30" }],
+);
+if (!writtenHours || writtenHours.rows[0][1] !== "9:30") {
+  throw new Error("합산시간 헤더에 계산값을 쓰지 못했습니다.");
+}
+
+const recordsDir = fs.mkdtempSync(path.join(os.tmpdir(), "report-bot-records-"));
+try {
+  const records = openRecords(path.join(recordsDir, "records.sqlite"));
+  records.syncPeople("guild", [
+    { name: "김근무", job: "리뷰어" },
+    { name: "김종료", job: "멘토" },
+  ]);
+  records.recordReport({
+    guildId: "guild",
+    name: "김근무",
+    job: "리뷰어",
+    reportedAt: "2026.11.20 09:00",
+    reportType: "일일 업무 보고",
+    content: "작업",
+    workDate: "2026-11-20",
+    clockTime: "09:00",
+    messageUrl: "https://discord.com/1",
+    reportDate: "2026.11.20 09:00",
+    kind: "daily",
+    judgedAt: "2026.11.20 09:00",
+  });
+  const openDay = records.hoursForDate("guild", "2026-11-20");
+  if (openDay.length !== 1 || openDay[0].minutes != null || openDay[0].clockIn !== "09:00") {
+    throw new Error("업무보고만 있을 때 합산시간을 만들었습니다.");
+  }
+  records.recordReport({
+    guildId: "guild",
+    name: "김근무",
+    job: "리뷰어",
+    reportedAt: "2026.11.20 18:30",
+    reportType: "일일 마감 보고",
+    content: "마감",
+    workDate: "2026-11-20",
+    clockTime: "18:30",
+    messageUrl: "https://discord.com/2",
+    reportDate: "2026.11.20 18:30",
+    kind: "close",
+    judgedAt: "2026.11.20 18:30",
+  });
+  const summed = records.hoursForDate("guild", "2026-11-20");
+  const logs = records.workLogs("guild", "2026-11-20");
+  if (summed[0].minutes !== 570 || logs.length !== 2) {
+    throw new Error("마감 보고의 근무로그와 합산시간이 저장되지 않았습니다.");
+  }
+  records.syncPeople("guild", [{ name: "김근무", job: "기획" }]);
+  const people = records.listPeople("guild");
+  const working = people.find((person) => person.name === "김근무");
+  const ended = people.find((person) => person.name === "김종료");
+  if (!working?.active || working.job !== "기획" || ended?.active) {
+    throw new Error("명단 시트 기준으로 수강생 목록을 갱신하지 못했습니다.");
+  }
+  records.recordReport({
+    guildId: "guild",
+    name: "김근무",
+    job: "기획",
+    reportedAt: "2026.11.16 09:00",
+    reportType: "일일 업무 보고",
+    content: "월요일",
+    workDate: "2026-11-16",
+    clockTime: "09:00",
+    messageUrl: "",
+    reportDate: "2026.11.16 09:00",
+    kind: "daily",
+    judgedAt: "2026.11.16 09:00",
+  });
+  const mondayClose = records.recordReport({
+    guildId: "guild",
+    name: "김근무",
+    job: "기획",
+    reportedAt: "2026.11.16 18:00",
+    reportType: "일일 마감 보고",
+    content: "월요일 마감",
+    workDate: "2026-11-16",
+    clockTime: "18:00",
+    messageUrl: "",
+    reportDate: "2026.11.16 18:00",
+    kind: "close",
+    judgedAt: "2026.11.16 18:00",
+  });
+  records.recordReport({
+    guildId: "guild",
+    name: "김근무",
+    job: "기획",
+    reportedAt: "2026.11.15 09:00",
+    reportType: "일일 업무 보고",
+    content: "지난주",
+    workDate: "2026-11-15",
+    clockTime: "09:00",
+    messageUrl: "",
+    reportDate: "2026.11.15 09:00",
+    kind: "daily",
+    judgedAt: "2026.11.15 09:00",
+  });
+  records.recordReport({
+    guildId: "guild",
+    name: "김근무",
+    job: "기획",
+    reportedAt: "2026.11.15 10:00",
+    reportType: "일일 마감 보고",
+    content: "지난주 마감",
+    workDate: "2026-11-15",
+    clockTime: "10:00",
+    messageUrl: "",
+    reportDate: "2026.11.15 10:00",
+    kind: "close",
+    judgedAt: "2026.11.15 10:00",
+  });
+  const week = records.weekHoursForDate("guild", "2026-11-20");
+  if (mondayClose?.weekMinutes !== 1110 || week[0]?.minutes !== 1110 || formatWorkMinutes(1110) !== "18:30") {
+    throw new Error("월요일부터 일요일까지 근무시간을 합치지 못했습니다.");
+  }
+  const shown = applyStoredHours(
+    [{ name: "김근무", job: "기획", status: "미출근", clockIn: "-", clockOut: "-", judgedAt: "-", corrected: false, absent: false }],
+    summed,
+    week,
+  );
+  if (shown[0].status !== "퇴근" || shown[0].clockIn !== "09:00" || shown[0].hours !== "9:30" || shown[0].weekHours !== "18:30") {
+    throw new Error("대시보드가 저장된 합산시간을 읽지 못했습니다.");
+  }
+  const weekGrid = dashboardGrid(
+    [
+      ["이름", "금주 근무시간"],
+      ["김근무", ""],
+    ],
+    [shown[0]],
+  );
+  if (!weekGrid || weekGrid.rows[0][1] !== "18:30") {
+    throw new Error("금주 근무시간 칸에 주간 합계를 쓰지 못했습니다.");
+  }
+} finally {
+  fs.rmSync(recordsDir, { recursive: true, force: true });
 }
 
 console.log("확인 완료");
