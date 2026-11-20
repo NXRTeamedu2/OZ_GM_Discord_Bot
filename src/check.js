@@ -20,7 +20,7 @@ import {
   parseTaskSheet,
   taskAllowsClose,
 } from "./reviewer-tasks.js";
-import { applyStoredHours, formatWorkMinutes, nextWorkHours, openRecords, weekRange, workMinutes } from "./records.js";
+import { applyStoredHours, formatWeekHours, formatWorkMinutes, nextWorkHours, openRecords, weekRange, workMinutes } from "./records.js";
 import { REPORTS } from "./reports.js";
 
 for (const report of REPORTS) {
@@ -455,7 +455,12 @@ try {
     judgedAt: "2026.11.15 10:00",
   });
   const week = records.weekHoursForDate("guild", "2026-11-20");
-  if (mondayClose?.weekMinutes !== 1110 || week[0]?.minutes !== 1110 || formatWorkMinutes(1110) !== "18:30") {
+  if (
+    mondayClose?.weekMinutes !== 1110 ||
+    week[0]?.minutes !== 1110 ||
+    formatWeekHours(1110) !== "18시 30분" ||
+    formatWeekHours(0) !== "00시 00분"
+  ) {
     throw new Error("월요일부터 일요일까지 근무시간을 합치지 못했습니다.");
   }
   const shown = applyStoredHours(
@@ -463,7 +468,7 @@ try {
     summed,
     week,
   );
-  if (shown[0].status !== "퇴근" || shown[0].clockIn !== "09:00" || shown[0].hours !== "9:30" || shown[0].weekHours !== "18:30") {
+  if (shown[0].status !== "퇴근" || shown[0].clockIn !== "09:00" || shown[0].hours !== "9:30" || shown[0].weekHours !== "18시 30분") {
     throw new Error("대시보드가 저장된 합산시간을 읽지 못했습니다.");
   }
   const weekGrid = dashboardGrid(
@@ -473,7 +478,7 @@ try {
     ],
     [shown[0]],
   );
-  if (!weekGrid || weekGrid.rows[0][1] !== "18:30") {
+  if (!weekGrid || weekGrid.rows[0][1] !== "18시 30분") {
     throw new Error("금주 근무시간 칸에 주간 합계를 쓰지 못했습니다.");
   }
 } finally {

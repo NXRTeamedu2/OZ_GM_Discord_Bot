@@ -3,7 +3,7 @@ import path from "node:path";
 import { GoogleAuth } from "google-auth-library";
 import { clockTime, formatSeoulNow, seoulDayKey } from "./format.js";
 import { guildStatePaths } from "./guilds.js";
-import { applyStoredHours, formatWorkMinutes, openRecords, reportKind, workDateFromReport } from "./records.js";
+import { applyStoredHours, formatWeekHours, formatWorkMinutes, openRecords, reportKind, workDateFromReport } from "./records.js";
 import { pickPerson } from "./match.js";
 import {
   TASK_READ_LIMIT,
@@ -359,7 +359,7 @@ export function createWorkbook(config) {
       judgedAt: stored.judgedAt || "-",
       corrected: Boolean(stored.corrected),
       hours: formatWorkMinutes(stored.minutes),
-      weekHours: formatWorkMinutes(stored.weekMinutes),
+      weekHours: formatWeekHours(stored.weekMinutes),
       ...(stored.clockOut ? { status: "퇴근" } : stored.clockIn ? { status: "근무중" } : {}),
     };
   }

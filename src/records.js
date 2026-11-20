@@ -110,6 +110,14 @@ export function formatWorkMinutes(minutes) {
   return `${hours}:${String(rest).padStart(2, "0")}`;
 }
 
+export function formatWeekHours(minutes) {
+  const value =
+    minutes == null || !Number.isFinite(Number(minutes)) || Number(minutes) < 0 ? 0 : Math.round(Number(minutes));
+  const hours = Math.floor(value / 60);
+  const rest = value % 60;
+  return `${String(hours).padStart(2, "0")}시 ${String(rest).padStart(2, "0")}분`;
+}
+
 export function nextWorkHours(current, { kind, time, judgedAt }) {
   const clock = parseClock(time) == null ? null : String(time).trim();
   if (!clock) {
@@ -144,7 +152,7 @@ export function applyStoredHours(people, rows, weekRows = []) {
   return people.map((person) => {
     const key = String(person.name ?? "").toLowerCase();
     const stored = byName.get(key);
-    const weekHours = formatWorkMinutes(byWeek.has(key) ? byWeek.get(key) : null);
+    const weekHours = formatWeekHours(byWeek.has(key) ? byWeek.get(key) : null);
     if (!stored) {
       return { ...person, hours: "-", weekHours };
     }
