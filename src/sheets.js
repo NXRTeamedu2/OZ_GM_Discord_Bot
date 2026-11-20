@@ -44,6 +44,16 @@ const DASHBOARD_HEADERS = [
   "정정 여부",
   "불참 여부",
 ];
+const DASHBOARD_FIELDS = {
+  직무: "job",
+  이름: "name",
+  "현재 상태": "status",
+  출근시간: "clockIn",
+  퇴근시간: "clockOut",
+  "판정 시각": "judgedAt",
+  "정정 여부": "corrected",
+  "불참 여부": "absent",
+};
 const ABSENT = "미출근";
 const FLUSH_WINDOW_MS = 60_000;
 const FLUSH_RETRY_MS = 60_000;
@@ -85,6 +95,109 @@ export function rosterPeopleFromSheet(values, roster = DEFAULT_ROSTER) {
     people.set(name, { name, job });
   }
   return [...people.values()];
+}
+
+export function dashboardHeaderMap(headerRow) {
+  const map = {};
+  headerRow.forEach((cell, index) => {
+    const field = DASHBOARD_FIELDS[String(cell ?? "").trim()];
+    if (field && map[field] == null) {
+      map[field] = index;
+    }
+  });
+  return map;
+}
+
+function dashboardValue(person, field) {
+  if (field === "corrected" || field === "absent") {
+    return Boolean(person[field]);
+  }
+  return person[field] ?? "";
+}
+
+function putDashboardFields(row, map, person) {
+  for (const [field, index] of Object.entries(map)) {
+    row[index] = dashboardValue(person, field);
+  }
+}
+
+export function dashboardGrid(existingValues, people) {
+  const header = existingValues[0] ?? [];
+  const blankHeader = header.every((cell) => String(cell ?? "").trim() === "");
+  const usedHeader = blankHeader ? DASHBOARD_HEADERS : header;
+  const map = dashboardHeaderMap(usedHeader);
+  if (map.name == null) {
+    return null;
+  }
+  const width = Math.max(usedHeader.length, ...Object.values(map).map((index) => index + 1));
+  const paddedHeader = Array.from({ length: width }, (_, index) => usedHeader[index] ?? "");
+  const remaining = new Map(people.map((person) => [person.name, person]));
+  const rows = [];
+  for (const source of existingValues.slice(1)) {
+    const row = Array.from({ length: width }, (_, index) => source[index] ?? "");
+    const name = String(row[map.name] ?? "").trim();
+    if (!name) {
+      if (row.some((cell) => String(cell ?? "").trim() !== "")) {
+        rows.push(row);
+      }
+      continue;
+    }
+    const person = remaining.get(name);
+    if (!person) {
+      continue;
+    }
+    remaining.delete(name);
+    putDashboardFields(row, map, person);
+    rows.push(row);
+  }
+  for (const person of people) {
+    if (!remaining.has(person.name)) {
+      continue;
+    }
+    const row = Array.from({ length: width }, () => "");
+    putDashboardFields(row, map, person);
+    rows.push(row);
+  }
+  return { header: paddedHeader, rows, map, createdHeader: blankHeader };
+}
+
+function dashboardCell(row, index) {
+  return index == null ? "" : row[index];
+}
+
+function dashboardFlag(row, index) {
+  return index != null && (row[index] === true || String(row[index] ?? "").toUpperCase() === "TRUE");
+}
+
+export function dashboardRows(values) {
+  const map = dashboardHeaderMap(values[0] ?? []);
+  if (map.name == null) {
+    return [];
+  }
+  return values
+    .slice(1)
+    .map((row) => ({
+      job: String(dashboardCell(row, map.job) ?? "").trim(),
+      name: String(dashboardCell(row, map.name) ?? "").trim(),
+      status: String(dashboardCell(row, map.status) ?? "").trim() || ABSENT,
+      clockIn: String(dashboardCell(row, map.clockIn) ?? "").trim() || "-",
+      clockOut: String(dashboardCell(row, map.clockOut) ?? "").trim() || "-",
+      judgedAt: String(dashboardCell(row, map.judgedAt) ?? "").trim() || "-",
+      corrected: dashboardFlag(row, map.corrected),
+      absent: dashboardFlag(row, map.absent),
+    }))
+    .filter((person) => person.name);
+}
+
+function columnLetter(count) {
+  let n = count;
+  let letters = "";
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    letters = String.fromCharCode(65 + rem) + letters;
+    n = Math.floor((n - 1) / 26);
+  }
+  return letters || "A";
 }
 
 export function applyPeoplePatch(people, nickname, patch) {
@@ -329,46 +442,45 @@ export function createWorkbook(config) {
     readyHeaders.add(headerKey);
   }
 
-  async function formatDashboard() {
+  async function formatDashboard(map, width) {
+    const requests = Object.entries(map)
+      .filter(([field]) => field === "corrected" || field === "absent")
+      .map(([, index]) => ({
+        repeatCell: {
+          range: {
+            sheetId: config.dashboardSheetId,
+            startRowIndex: 1,
+            startColumnIndex: index,
+            endColumnIndex: index + 1,
+          },
+          cell: {
+            dataValidation: {
+              condition: { type: "BOOLEAN" },
+              strict: true,
+              showCustomUi: true,
+            },
+          },
+          fields: "dataValidation",
+        },
+      }));
+    requests.push({
+      repeatCell: {
+        range: {
+          sheetId: config.dashboardSheetId,
+          startColumnIndex: 0,
+          endColumnIndex: width,
+        },
+        cell: {
+          userEnteredFormat: {
+            horizontalAlignment: "CENTER",
+          },
+        },
+        fields: "userEnteredFormat.horizontalAlignment",
+      },
+    });
     await request(dashboardSpreadsheetId, ":batchUpdate", {
       method: "POST",
-      body: JSON.stringify({
-        requests: [
-          {
-            repeatCell: {
-              range: {
-                sheetId: config.dashboardSheetId,
-                startRowIndex: 1,
-                startColumnIndex: 6,
-                endColumnIndex: 8,
-              },
-              cell: {
-                dataValidation: {
-                  condition: { type: "BOOLEAN" },
-                  strict: true,
-                  showCustomUi: true,
-                },
-              },
-              fields: "dataValidation",
-            },
-          },
-          {
-            repeatCell: {
-              range: {
-                sheetId: config.dashboardSheetId,
-                startColumnIndex: 0,
-                endColumnIndex: 9,
-              },
-              cell: {
-                userEnteredFormat: {
-                  horizontalAlignment: "CENTER",
-                },
-              },
-              fields: "userEnteredFormat.horizontalAlignment",
-            },
-          },
-        ],
-      }),
+      body: JSON.stringify({ requests }),
     });
   }
 
@@ -384,43 +496,13 @@ export function createWorkbook(config) {
     fs.writeFileSync(statePath, JSON.stringify({ date }, null, 2));
   }
 
-  function dashboardRows(values) {
-    return values
-      .slice(1)
-      .map((row) => ({
-        job: String(row[0] ?? "").trim(),
-        name: String(row[1] ?? "").trim(),
-        status: String(row[2] ?? "").trim() || ABSENT,
-        clockIn: String(row[3] ?? "").trim() || "-",
-        clockOut: String(row[4] ?? "").trim() || "-",
-        judgedAt: String(row[5] ?? "").trim() || "-",
-        corrected: row[6] === true || String(row[6] ?? "").toUpperCase() === "TRUE",
-        absent: row[7] === true || String(row[7] ?? "").toUpperCase() === "TRUE",
-      }))
-      .filter((person) => person.name);
-  }
-
-  function toCells(person) {
-    return [
-      person.job,
-      person.name,
-      person.status,
-      person.clockIn,
-      person.clockOut,
-      person.judgedAt,
-      Boolean(person.corrected),
-      Boolean(person.absent),
-    ];
-  }
-
   function clonePeople(people) {
     return people.map((person) => ({ ...person }));
   }
 
   async function readDashboardSheet() {
     const dashboardTitle = await sheetTitle(dashboardSpreadsheetId, config.dashboardSheetId);
-    await ensureHeader(dashboardSpreadsheetId, dashboardTitle, DASHBOARD_HEADERS, "A1:H1", "dashboard");
-    return dashboardRows(await readValues(dashboardSpreadsheetId, dashboardTitle, "A:H"));
+    return dashboardRows(await readValues(dashboardSpreadsheetId, dashboardTitle, "A1:ZZ"));
   }
 
   async function loadRoster() {
@@ -445,20 +527,25 @@ export function createWorkbook(config) {
 
   async function writeDashboard(people) {
     const dashboardTitle = await sheetTitle(dashboardSpreadsheetId, config.dashboardSheetId);
-    await ensureHeader(dashboardSpreadsheetId, dashboardTitle, DASHBOARD_HEADERS, "A1:H1", "dashboard");
-    await writeValues(dashboardSpreadsheetId, dashboardTitle, `A1:H${Math.max(people.length + 1, 1)}`, [
-      DASHBOARD_HEADERS,
-      ...people.map(toCells),
-    ]);
-    await formatDashboard();
-    if (lastDashboardSize === null || people.length < lastDashboardSize) {
-      await clearValues(dashboardSpreadsheetId, dashboardTitle, `A${people.length + 2}:H1000`);
+    const existing = await readValues(dashboardSpreadsheetId, dashboardTitle, "A1:ZZ");
+    const grid = dashboardGrid(existing, people);
+    if (!grid) {
+      throw new Error("대시보드 1행에서 이름 열을 찾지 못했습니다.");
     }
-    lastDashboardSize = people.length;
-    await refreshDashboardFilter(people.length);
+    const endColumn = columnLetter(grid.header.length);
+    await writeValues(dashboardSpreadsheetId, dashboardTitle, `A1:${endColumn}${grid.rows.length + 1}`, [
+      grid.header,
+      ...grid.rows,
+    ]);
+    await formatDashboard(grid.map, grid.header.length);
+    if (lastDashboardSize === null || grid.rows.length < lastDashboardSize) {
+      await clearValues(dashboardSpreadsheetId, dashboardTitle, `A${grid.rows.length + 2}:${endColumn}1000`);
+    }
+    lastDashboardSize = grid.rows.length;
+    await refreshDashboardFilter(grid.rows.length, grid.header.length);
   }
 
-  async function refreshDashboardFilter(rowCount) {
+  async function refreshDashboardFilter(rowCount, columnCount) {
     try {
       const metadata = await request(
         dashboardSpreadsheetId,
@@ -474,7 +561,7 @@ export function createWorkbook(config) {
         startRowIndex: filter.range?.startRowIndex ?? 0,
         endRowIndex: Math.max(filter.range?.endRowIndex ?? 0, rowCount + 1),
         startColumnIndex: filter.range?.startColumnIndex ?? 0,
-        endColumnIndex: Math.max(filter.range?.endColumnIndex ?? 0, 8),
+        endColumnIndex: Math.max(filter.range?.endColumnIndex ?? 0, columnCount),
       };
       await request(dashboardSpreadsheetId, ":batchUpdate", {
         method: "POST",

@@ -9,7 +9,7 @@ import {
 } from "./format.js";
 import { displayNameKey, matchScore, pickPerson } from "./match.js";
 import { createGuildSettings, describeGuildSettings, parseSheetLink, rosterIndexes } from "./guilds.js";
-import { applyPeoplePatch, mergeDashboard, rosterPeopleFromSheet } from "./sheets.js";
+import { applyPeoplePatch, dashboardGrid, dashboardRows, mergeDashboard, rosterPeopleFromSheet } from "./sheets.js";
 import {
   decideReviewerClose,
   decideSaturatedClose,
@@ -139,6 +139,54 @@ if (patched.status !== "updated" || patched.people[0].clockOut !== "19:00" || pa
 const missed = applyPeoplePatch([dashboardPerson], "없는사람", { clockOut: "19:00" });
 if (missed.status !== "not_found" || missed.people[0].clockOut !== "18:00") {
   throw new Error("없는 닉네임이 대시보드를 바꿨습니다.");
+}
+const shiftedDashboard = dashboardRows([
+  ["메모", "이름", "출근시간", "직무"],
+  ["유지", "김근무", "09:00", "리뷰어"],
+]);
+if (shiftedDashboard.length !== 1 || shiftedDashboard[0].job !== "리뷰어" || shiftedDashboard[0].clockIn !== "09:00") {
+  throw new Error("대시보드를 헤더 이름 기준으로 읽지 못했습니다.");
+}
+const shiftedGrid = dashboardGrid(
+  [
+    ["메모", "이름", "출근시간"],
+    ["메모값", "김근무", "09:00"],
+    ["다른", "김종료", "10:00"],
+  ],
+  [
+    {
+      job: "리뷰어",
+      name: "김근무",
+      status: "근무중",
+      clockIn: "09:10",
+      clockOut: "-",
+      judgedAt: "-",
+      corrected: true,
+      absent: false,
+    },
+    {
+      job: "멘토",
+      name: "김신규",
+      status: "미출근",
+      clockIn: "-",
+      clockOut: "-",
+      judgedAt: "-",
+      corrected: false,
+      absent: false,
+    },
+  ],
+);
+if (
+  !shiftedGrid ||
+  shiftedGrid.rows.length !== 2 ||
+  shiftedGrid.rows[0][0] !== "메모값" ||
+  shiftedGrid.rows[0][2] !== "09:10" ||
+  shiftedGrid.rows[1][1] !== "김신규"
+) {
+  throw new Error("대시보드 수정이 헤더 열과 다른 칸을 지키지 못했습니다.");
+}
+if (dashboardGrid([["직무", "상태"]], [])) {
+  throw new Error("이름 헤더가 없는 대시보드를 덮어쓰기로 했습니다.");
 }
 const rosterSheet = Array.from({ length: 9 }, () => ["안내", "예전 이름"]);
 rosterSheet.push(["", "이름", "", "지원직무", "", "", "", "근무 상태"]);
