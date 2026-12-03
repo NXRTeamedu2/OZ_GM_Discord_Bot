@@ -31,7 +31,7 @@ cd ~/discord-report-bot && node -e "console.log(JSON.parse(require('fs').readFil
 A열은 1입니다. `header`를 비우면 10행, `active`를 비우면 `근무중`입니다.
 
 ```
-/setroster name:이름열 job:직무열 status:근무상태열 header:헤더행 active:넣을값
+/setroster name:이름열 job:직무열 status:근무상태열 cohort:회차열 phone:전화번호열 header:헤더행 active:넣을값
 ```
 
 지정한 헤더 행 다음부터 읽습니다. 헤더 글자는 보지 않습니다. 근무상태 칸이 `active` 값과 같은 사람만 대시보드에 넣습니다.
@@ -39,7 +39,7 @@ A열은 1입니다. `header`를 비우면 10행, `active`를 비우면 `근무�
 지금 OZ 명단은 아래와 같습니다.
 
 ```
-/setroster name:2 job:4 status:8 header:10 active:근무중
+/setroster name:2 job:4 status:8 cohort:회차열 phone:전화번호열 header:10 active:근무중
 ```
 
 ## 4. 결과 채널
@@ -64,4 +64,4 @@ A열은 1입니다. `header`를 비우면 10행, `active`를 비우면 `근무�
 
 보고는 최대 1분 뒤에 시트에 기록됩니다. 바로 쓰려면 `/flush`를 실행합니다.
 
-닉네임은 서버 닉네임의 첫 `_` 앞부분과 명단 이름이 같아야 합니다. 직무는 명단 값을 그대로 쓰고, `리뷰어`만 마감 때 작업 시트를 확인합니다.
+닉네임은 `송준호_...` 형식이고, 언더바부터 뒤는 버립니다. 같은 직무와 회차에 같은 이름이 한 명이면 닉네임은 `송준호`입니다. `송준호A`로 적어도 그 한 명을 찾습니다. 두 명부터 `송준호A`, `송준호B`가 붙고, 그 글자는 전화번호에 유지됩니다. 직무는 `러닝헬퍼 - 리뷰어`처럼 역할 이름에서 `러닝헬퍼 - ` 뒤를 읽습니다. 그 닉네임과 직무 안에서 회차 숫자가 가장 큰 줄을 찾습니다. `리뷰어`만 마감 때 작업 시트를 확인합니다.

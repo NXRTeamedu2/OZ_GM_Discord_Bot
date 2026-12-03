@@ -4,7 +4,7 @@ import { GoogleAuth } from "google-auth-library";
 import { clockTime, formatSeoulNow, seoulDayKey } from "./format.js";
 import { guildStatePaths } from "./guilds.js";
 import { applyStoredHours, formatWeekHours, formatWorkMinutes, openRecords, reportKind, workDateFromReport } from "./records.js";
-import { pickPerson } from "./match.js";
+import { discordIdentity, pickPerson } from "./match.js";
 import {
   TASK_READ_LIMIT,
   decideReviewerClose,
@@ -56,6 +56,7 @@ const DASHBOARD_FIELDS = {
   "불참 여부": "absent",
   합산시간: "hours",
   "금주 근무시간": "weekHours",
+  회차: "cohort",
 };
 const ABSENT = "미출근";
 const FLUSH_WINDOW_MS = 60_000;
@@ -69,6 +70,8 @@ const DEFAULT_ROSTER = {
   nameIndex: 1,
   jobIndex: 3,
   statusIndex: 7,
+  cohortIndex: null,
+  phoneIndex: null,
   activeStatus: "근무중",
 };
 
@@ -86,16 +89,22 @@ export function rosterPeopleFromSheet(values, roster = DEFAULT_ROSTER) {
   if (!Number.isInteger(headerIndex) || headerIndex < 0) {
     return [];
   }
+  if (roster.cohortIndex == null || roster.phoneIndex == null) {
+    return [];
+  }
   const activeStatus = String(roster.activeStatus).replace(/\s+/g, "");
   const people = new Map();
   for (const row of values.slice(headerIndex + 1)) {
     const name = String(row[roster.nameIndex] ?? "").trim();
     const job = String(row[roster.jobIndex] ?? "").trim();
+    const cohort = String(row[roster.cohortIndex] ?? "").trim();
+    const phone = String(row[roster.phoneIndex] ?? "").replace(/\D/g, "");
     const employment = String(row[roster.statusIndex] ?? "").replace(/\s+/g, "");
-    if (!name || employment !== activeStatus || people.has(name)) {
+    const key = [job, cohort, name, phone].join("\u0000");
+    if (!name || !job || !cohort || !phone || employment !== activeStatus || people.has(key)) {
       continue;
     }
-    people.set(name, { name, job });
+    people.set(key, { name, job, cohort, phone });
   }
   return [...people.values()];
 }
@@ -127,6 +136,33 @@ function putDashboardFields(row, map, person) {
   }
 }
 
+function dashboardIdentity(person) {
+  return [String(person.name ?? "").trim(), String(person.job ?? "").trim(), String(person.cohort ?? "").trim()].join(
+    "\u0000",
+  );
+}
+
+function dashboardRowIdentity(row, map) {
+  return {
+    name: String(row[map.name] ?? "").trim(),
+    job: map.job == null ? "" : String(row[map.job] ?? "").trim(),
+    cohort: map.cohort == null ? "" : String(row[map.cohort] ?? "").trim(),
+  };
+}
+
+function sameDashboardPerson(sheet, person) {
+  if (sheet.name !== String(person.name ?? "").trim()) {
+    return false;
+  }
+  if (sheet.job && sheet.job !== String(person.job ?? "").trim()) {
+    return false;
+  }
+  if (sheet.cohort && sheet.cohort !== String(person.cohort ?? "").trim()) {
+    return false;
+  }
+  return true;
+}
+
 export function dashboardGrid(existingValues, people) {
   const header = existingValues[0] ?? [];
   const blankHeader = header.every((cell) => String(cell ?? "").trim() === "");
@@ -137,31 +173,31 @@ export function dashboardGrid(existingValues, people) {
   }
   const width = Math.max(usedHeader.length, ...Object.values(map).map((index) => index + 1));
   const paddedHeader = Array.from({ length: width }, (_, index) => usedHeader[index] ?? "");
-  const remaining = new Map(people.map((person) => [person.name, person]));
+  const pending = people.map((person) => ({ person, used: false }));
   const rows = [];
   for (const source of existingValues.slice(1)) {
     const row = Array.from({ length: width }, (_, index) => source[index] ?? "");
-    const name = String(row[map.name] ?? "").trim();
-    if (!name) {
+    const sheet = dashboardRowIdentity(row, map);
+    if (!sheet.name) {
       if (row.some((cell) => String(cell ?? "").trim() !== "")) {
         rows.push(row);
       }
       continue;
     }
-    const person = remaining.get(name);
-    if (!person) {
+    const match = pending.find((item) => !item.used && sameDashboardPerson(sheet, item.person));
+    if (!match) {
       continue;
     }
-    remaining.delete(name);
-    putDashboardFields(row, map, person);
+    match.used = true;
+    putDashboardFields(row, map, match.person);
     rows.push(row);
   }
-  for (const person of people) {
-    if (!remaining.has(person.name)) {
+  for (const item of pending) {
+    if (item.used) {
       continue;
     }
     const row = Array.from({ length: width }, () => "");
-    putDashboardFields(row, map, person);
+    putDashboardFields(row, map, item.person);
     rows.push(row);
   }
   return { header: paddedHeader, rows, map, createdHeader: blankHeader };
@@ -184,6 +220,7 @@ export function dashboardRows(values) {
     .slice(1)
     .map((row) => ({
       job: String(dashboardCell(row, map.job) ?? "").trim(),
+      cohort: map.cohort == null ? "" : String(dashboardCell(row, map.cohort) ?? "").trim(),
       name: String(dashboardCell(row, map.name) ?? "").trim(),
       status: String(dashboardCell(row, map.status) ?? "").trim() || ABSENT,
       clockIn: String(dashboardCell(row, map.clockIn) ?? "").trim() || "-",
@@ -206,8 +243,8 @@ function columnLetter(count) {
   return letters || "A";
 }
 
-export function applyPeoplePatch(people, nickname, patch) {
-  const picked = pickPerson(nickname, people);
+export function applyPeoplePatch(people, nickname, patch, job = "", cohort = "") {
+  const picked = pickPerson(nickname, people, job, cohort);
   if (picked.status !== "found") {
     return { status: picked.status, people };
   }
@@ -217,33 +254,44 @@ export function applyPeoplePatch(people, nickname, patch) {
   };
 }
 
+function absenceKey(name, job = "") {
+  return `${String(name ?? "").trim().toLowerCase()}\u0000${String(job ?? "").trim()}`;
+}
+
 export function mergeDashboard(roster, current, { resetTimes, absentNames, now }) {
   return roster.map((person) => {
-    const existing = current.find((row) => row.name === person.name);
+    const existing = current.find((row) => dashboardIdentity(row) === dashboardIdentity(person));
+    const absent = absentNames.has(absenceKey(person.name, person.job));
     if (!existing || resetTimes) {
-      const isAbsent = absentNames.has(person.name.toLowerCase());
       return {
         job: person.job,
+        cohort: person.cohort || "",
         name: person.name,
-        status: isAbsent ? "불참" : ABSENT,
+        status: absent ? "불참" : ABSENT,
         clockIn: "-",
         clockOut: "-",
-        judgedAt: isAbsent ? now : "-",
+        judgedAt: absent ? now : "-",
         corrected: false,
-        absent: isAbsent,
+        absent,
       };
     }
-    if (absentNames.has(person.name.toLowerCase())) {
+    if (absent) {
       return {
         ...existing,
         job: person.job || existing.job,
+        cohort: person.cohort || existing.cohort || "",
         name: person.name,
         status: "불참",
         judgedAt: existing.status === "불참" ? existing.judgedAt : now,
         absent: true,
       };
     }
-    return { ...existing, job: person.job || existing.job, name: person.name };
+    return {
+      ...existing,
+      job: person.job || existing.job,
+      cohort: person.cohort || existing.cohort || "",
+      name: person.name,
+    };
   });
 }
 
@@ -337,15 +385,16 @@ export function createWorkbook(config) {
 
   function rememberPendingAbsences(targetDate) {
     for (const row of pending.absences) {
-      const name = String(row[1] ?? "").trim().toLowerCase();
+      const name = String(row[1] ?? "").trim();
+      const job = String(row[2] ?? "").trim();
       if (name && String(row[3] ?? "").trim() === targetDate) {
-        todayAbsenceNames.add(name);
+        todayAbsenceNames.add(absenceKey(name, job));
       }
     }
   }
 
-  function applyToCache(nickname, patch) {
-    const result = applyPeoplePatch(dashboardCache, nickname, patch);
+  function applyToCache(nickname, patch, job = "", cohort = "") {
+    const result = applyPeoplePatch(dashboardCache, nickname, patch, job, cohort);
     if (result.status === "updated") {
       dashboardCache = result.people;
     }
@@ -364,20 +413,21 @@ export function createWorkbook(config) {
     };
   }
 
-  function rememberWork(logRow, patch, nickname) {
+  function rememberWork(logRow, patch, nickname, job = "") {
     if (!logRow) {
       return null;
     }
+    const identity = discordIdentity(nickname, job);
     const kind = reportKind(logRow[1]);
     const workDate = workDateFromReport(logRow[6]);
-    if (!kind || !workDate) {
+    if (!identity || !kind || !workDate) {
       return null;
     }
     try {
       return records.recordReport({
         guildId,
-        name: String(logRow[2] ?? "").trim() || nickname,
-        job: String(logRow[3] ?? ""),
+        name: identity.nickname,
+        job: identity.job,
         reportedAt: String(logRow[0] ?? ""),
         reportType: String(logRow[1] ?? ""),
         content: String(logRow[4] ?? ""),
@@ -397,7 +447,7 @@ export function createWorkbook(config) {
   function replayPatches(people) {
     let current = people;
     for (const item of pending.patches) {
-      const result = applyPeoplePatch(current, item.nickname, item.patch);
+      const result = applyPeoplePatch(current, item.nickname, item.patch, item.job || "", item.cohort || "");
       if (result.status === "updated") {
         current = result.people;
       } else {
@@ -564,7 +614,14 @@ export function createWorkbook(config) {
             gridRange: {
               sheetId: config.rosterSheetId,
               startColumnIndex: 0,
-              endColumnIndex: Math.max(roster.nameIndex, roster.jobIndex, roster.statusIndex) + 1,
+              endColumnIndex:
+                Math.max(
+                  roster.nameIndex,
+                  roster.jobIndex,
+                  roster.statusIndex,
+                  roster.cohortIndex ?? 0,
+                  roster.phoneIndex ?? 0,
+                ) + 1,
             },
           },
         ],
@@ -637,8 +694,7 @@ export function createWorkbook(config) {
   }
 
   async function syncRoster(resetTimes, { write }) {
-    const roster = await loadRoster();
-    records.syncPeople(guildId, roster);
+    const roster = records.syncRosterPeople(guildId, await loadRoster());
     const current = dashboardCache.length > 0 ? dashboardCache : await readDashboardSheet();
     const today = seoulDayKey();
     const before = JSON.stringify(dashboardCache);
@@ -789,9 +845,8 @@ export function createWorkbook(config) {
 
     todayAbsenceNames = new Set(
       active
-        .filter((row) => String(row[3] ?? "").trim() === targetDate)
-        .map((row) => String(row[1] ?? "").trim().toLowerCase())
-        .filter(Boolean),
+        .filter((row) => String(row[3] ?? "").trim() === targetDate && String(row[1] ?? "").trim())
+        .map((row) => absenceKey(row[1], row[2])),
     );
     rememberPendingAbsences(targetDate);
     absenceScheduleLoaded = true;
@@ -1004,9 +1059,16 @@ export function createWorkbook(config) {
     isDashboardReady() {
       return dashboardReady;
     },
-    roleForNickname(nickname) {
-      const picked = pickPerson(nickname, dashboardCache);
-      return picked.status === "found" ? dashboardCache[picked.index].job : null;
+    listTable(table, query = "") {
+      return records.listTable(guildId, table, query);
+    },
+    roleForNickname(nickname, job = "") {
+      const found = records.findReporter(guildId, discordIdentity(nickname, job));
+      if (!found) {
+        return null;
+      }
+      const picked = pickPerson(found.nickname, dashboardCache, found.job, found.cohort);
+      return picked.status === "found" ? found.job : null;
     },
     checkReviewerClose(nickname) {
       if (!config.taskSpreadsheetId) {
@@ -1059,20 +1121,23 @@ export function createWorkbook(config) {
         return { ok: true, ...result };
       });
     },
-    noteReport({ logRow, absenceRow, nickname, patch }) {
+    noteReport({ logRow, absenceRow, nickname, job = "", patch }) {
+      const identity = discordIdentity(nickname, job);
+      const found = identity ? records.findReporter(guildId, identity) : null;
+      const cohort = found?.cohort || "";
       let attendance = "skipped";
       if (patch) {
-        attendance = applyToCache(nickname, patch);
+        attendance = applyToCache(nickname, patch, identity?.job || "", cohort);
         if (attendance === "updated") {
-          pending.patches.push({ nickname, patch: { ...patch } });
+          pending.patches.push({ nickname, job: identity?.job || "", cohort, patch: { ...patch } });
         }
       }
-      const stored = rememberWork(logRow, patch, nickname);
+      const stored = rememberWork(logRow, patch, nickname, job);
       if (stored) {
-        const overlaid = applyToCache(nickname, storedHoursPatch(stored));
+        const overlaid = applyToCache(nickname, storedHoursPatch(stored), identity?.job || "", cohort);
         if (overlaid === "updated") {
           attendance = "updated";
-          pending.patches.push({ nickname, patch: storedHoursPatch(stored) });
+          pending.patches.push({ nickname, job: identity?.job || "", cohort, patch: storedHoursPatch(stored) });
         }
       }
       if (logRow) {
@@ -1080,10 +1145,10 @@ export function createWorkbook(config) {
       }
       if (absenceRow) {
         pending.absences.push(absenceRow);
-        const name = String(absenceRow[1] ?? "").trim().toLowerCase();
+        const name = String(absenceRow[1] ?? "").trim();
         const absenceDate = String(absenceRow[3] ?? "").trim();
         if (name && absenceDate === seoulDayKey().replaceAll("-", ".")) {
-          todayAbsenceNames.add(name);
+          todayAbsenceNames.add(absenceKey(name, absenceRow[2]));
         }
       }
       try {

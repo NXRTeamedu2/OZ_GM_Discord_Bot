@@ -1,4 +1,4 @@
-import { nameKey } from "./match.js";
+import { baseNameOf, nameKey } from "./match.js";
 
 export const TASK_READ_LIMIT = 30;
 export const TASK_NAME_ROW = 15;
@@ -67,7 +67,10 @@ export function lookupReviewerTask(cache, nickname) {
     return "unloaded";
   }
   const key = nameKey(nickname);
-  const person = cache.people.find((item) => nameKey(item.name) === key);
+  const plain = baseNameOf(key).toLowerCase();
+  const person =
+    cache.people.find((item) => nameKey(item.name) === key) ??
+    cache.people.find((item) => nameKey(item.name) === plain);
   if (!person) {
     return "missing";
   }

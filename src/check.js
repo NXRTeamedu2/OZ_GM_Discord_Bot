@@ -10,7 +10,7 @@ import {
   normalizeReportDate,
   toBulletList,
 } from "./format.js";
-import { displayNameKey, matchScore, pickPerson } from "./match.js";
+import { discordIdentity, displayNameKey, jobFromRoles, matchScore, pickPerson } from "./match.js";
 import { createGuildSettings, describeGuildSettings, parseSheetLink, rosterIndexes } from "./guilds.js";
 import { applyPeoplePatch, dashboardGrid, dashboardRows, mergeDashboard, rosterPeopleFromSheet } from "./sheets.js";
 import {
@@ -20,7 +20,19 @@ import {
   parseTaskSheet,
   taskAllowsClose,
 } from "./reviewer-tasks.js";
-import { applyStoredHours, formatWeekHours, formatWorkMinutes, nextWorkHours, openRecords, weekRange, workMinutes } from "./records.js";
+import {
+  activeCohortNumber,
+  applyStoredHours,
+  cohortNumber,
+  formatWeekHours,
+  formatWorkMinutes,
+  nextNickname,
+  nextWorkHours,
+  openRecords,
+  parseTableQuery,
+  weekRange,
+  workMinutes,
+} from "./records.js";
 import { REPORTS } from "./reports.js";
 
 for (const report of REPORTS) {
@@ -92,6 +104,20 @@ if (matchScore("다른사람_주환서", "주환서") !== 0 || matchScore("주�
 if (displayNameKey("Song Junho_조교") !== "Song Junho") {
   throw new Error("로그용 디스코드 이름 추출에 실패했습니다.");
 }
+const roleJob = jobFromRoles(["@everyone", "러닝헬퍼 - 리뷰어", "다른역할"]);
+if (roleJob.status !== "found" || roleJob.job !== "리뷰어") {
+  throw new Error("러닝헬퍼 역할에서 직무를 읽지 못했습니다.");
+}
+if (jobFromRoles(["러닝헬퍼 - 리뷰어", "러닝헬퍼 - 기획"]).status !== "ambiguous") {
+  throw new Error("직무 역할이 둘일 때 하나를 골랐습니다.");
+}
+if (jobFromRoles(["관리자"]).status !== "missing") {
+  throw new Error("직무 역할이 없는데 통과했습니다.");
+}
+const identity = discordIdentity("송준호A_버려지는말", "리뷰어");
+if (identity?.nickname !== "송준호A" || identity?.job !== "리뷰어") {
+  throw new Error("닉네임과 역할 직무를 같이 읽지 못했습니다.");
+}
 const picked = pickPerson("주환서_러닝헬퍼", [{ name: "김민수" }, { name: "주환서" }]);
 if (picked.status !== "found" || picked.index !== 1) {
   throw new Error("대시보드 대상 찾기에 실패했습니다.");
@@ -126,7 +152,7 @@ if (reset[0].clockOut !== "-" || reset[0].status !== "미출근") {
 }
 const absent = mergeDashboard(roster, [dashboardPerson], {
   resetTimes: false,
-  absentNames: new Set(["주환서"]),
+  absentNames: new Set(["주환서\u0000러닝헬퍼"]),
   now: "2026.10.07 00:00",
 });
 if (absent[0].status !== "불참" || absent[0].clockOut !== "18:00" || absent[0].absent !== true) {
@@ -192,37 +218,85 @@ if (
 if (dashboardGrid([["직무", "상태"]], [])) {
   throw new Error("이름 헤더가 없는 대시보드를 덮어쓰기로 했습니다.");
 }
-const rosterSheet = Array.from({ length: 9 }, () => ["안내", "예전 이름"]);
-rosterSheet.push(["", "이름", "", "지원직무", "", "", "", "근무 상태"]);
-rosterSheet.push(["", "김근무", "", "리뷰어", "", "", "", "근무중"]);
-rosterSheet.push(["", "김종료", "", "리뷰어", "", "", "", "근무종료"]);
-rosterSheet.push(["", "김디자인", "", "디자인 러닝헬퍼", "", "", "", "근무 중"]);
-rosterSheet.push(["", "김근무", "", "수습 연구원", "", "", "", "근무중"]);
-const unifiedRoster = rosterPeopleFromSheet(rosterSheet);
+const splitNames = dashboardGrid(
+  [
+    ["직무", "이름", "회차", "출근시간"],
+    ["조교", "송준호A", "6기", "09:00"],
+  ],
+  [
+    { name: "송준호A", job: "수습 연구원", cohort: "1기", clockIn: "-" },
+    { name: "송준호A", job: "조교", cohort: "6기", clockIn: "09:10" },
+    { name: "송준호A", job: "조교", cohort: "10기", clockIn: "-" },
+  ],
+);
 if (
-  unifiedRoster.length !== 2 ||
+  !splitNames ||
+  splitNames.rows.length !== 3 ||
+  splitNames.rows[0][1] !== "송준호A" ||
+  splitNames.rows[0][2] !== "6기" ||
+  splitNames.rows[0][3] !== "09:10" ||
+  splitNames.rows.filter((row) => row[0] === "조교").length !== 2
+) {
+  throw new Error("직무나 회차가 다른 같은 닉네임을 한 줄로 합쳤습니다.");
+}
+const rosterColumns = {
+  headerRow: 10,
+  nameIndex: 1,
+  jobIndex: 3,
+  cohortIndex: 4,
+  phoneIndex: 5,
+  statusIndex: 7,
+  activeStatus: "근무중",
+};
+const rosterSheet = Array.from({ length: 9 }, () => ["안내", "예전 이름"]);
+rosterSheet.push(["", "이름", "", "지원직무", "회차", "전화번호", "", "근무 상태"]);
+rosterSheet.push(["", "김근무", "", "리뷰어", "4기", "01011111111", "", "근무중"]);
+rosterSheet.push(["", "김종료", "", "리뷰어", "4기", "01022222222", "", "근무종료"]);
+rosterSheet.push(["", "김디자인", "", "디자인 러닝헬퍼", "4기", "01033333333", "", "근무 중"]);
+rosterSheet.push(["", "김근무", "", "수습 연구원", "4기", "01044444444", "", "근무중"]);
+const unifiedRoster = rosterPeopleFromSheet(rosterSheet, rosterColumns);
+if (
+  unifiedRoster.length !== 3 ||
   unifiedRoster[0].name !== "김근무" ||
   unifiedRoster[0].job !== "리뷰어" ||
-  unifiedRoster[1].job !== "디자인 러닝헬퍼"
+  unifiedRoster[0].phone !== "01011111111" ||
+  unifiedRoster[1].job !== "디자인 러닝헬퍼" ||
+  unifiedRoster[2].phone !== "01044444444"
 ) {
   throw new Error("통합 명단에서 근무중 인원과 직무를 읽지 못했습니다.");
 }
 const shiftedRoster = rosterPeopleFromSheet(
   [
-    ["이름", "직무", "근무상태"],
-    ["김이동", "리뷰어", "근무중"],
+    ["이름", "직무", "근무상태", "회차", "전화번호"],
+    ["김이동", "리뷰어", "근무중", "4기", "01055555555"],
   ],
-  rosterIndexes({ headerRow: 1, nameColumn: 1, jobColumn: 2, statusColumn: 3, activeStatus: "근무중" }),
+  rosterIndexes({
+    headerRow: 1,
+    nameColumn: 1,
+    jobColumn: 2,
+    statusColumn: 3,
+    cohortColumn: 4,
+    phoneColumn: 5,
+    activeStatus: "근무중",
+  }),
 );
 if (shiftedRoster.length !== 1 || shiftedRoster[0].job !== "리뷰어") {
   throw new Error("명단 열 위치 설정으로 사람을 읽지 못했습니다.");
 }
 const plainHeaderRoster = rosterPeopleFromSheet(
   [
-    ["이름", "직무", "상태"],
-    ["송준호", "백수", "근무중"],
+    ["이름", "직무", "상태", "회차", "전화번호"],
+    ["송준호", "백수", "근무중", "4기", "01066666666"],
   ],
-  rosterIndexes({ headerRow: 1, nameColumn: 1, jobColumn: 2, statusColumn: 3, activeStatus: "근무중" }),
+  rosterIndexes({
+    headerRow: 1,
+    nameColumn: 1,
+    jobColumn: 2,
+    statusColumn: 3,
+    cohortColumn: 4,
+    phoneColumn: 5,
+    activeStatus: "근무중",
+  }),
 );
 if (plainHeaderRoster.length !== 1 || plainHeaderRoster[0].name !== "송준호" || plainHeaderRoster[0].job !== "백수") {
   throw new Error("헤더 글자가 달라도 지정한 행과 열에서 사람을 읽지 못했습니다.");
@@ -347,13 +421,51 @@ if (!writtenHours || writtenHours.rows[0][1] !== "9:30") {
   throw new Error("합산시간 헤더에 계산값을 쓰지 못했습니다.");
 }
 
+if (cohortNumber("러닝헬퍼 10기") !== 10 || activeCohortNumber([{ cohort: "3기" }, { cohort: "10기" }]) !== 10) {
+  throw new Error("회차 번호를 가장 큰 값으로 고르지 못했습니다.");
+}
+if (nextNickname("홍길동", ["홍길동A", "홍길동C"]) !== "홍길동D") {
+  throw new Error("빠진 글자를 다시 붙였습니다.");
+}
+const parsedQuery = parseTableQuery("(닉네임=송준호A 또는 닉네임=송준호B) 그리고 회차=1기");
+if (parsedQuery.tree?.type !== "and" || parsedQuery.tree.left?.type !== "or" || parsedQuery.tree.right?.column !== "회차") {
+  throw new Error("표 조회 조건을 읽지 못했습니다.");
+}
+if (!parseTableQuery("닉네임").error) {
+  throw new Error("등호가 없는 조회 조건을 통과시켰습니다.");
+}
 const recordsDir = fs.mkdtempSync(path.join(os.tmpdir(), "report-bot-records-"));
 try {
   const records = openRecords(path.join(recordsDir, "records.sqlite"));
-  records.syncPeople("guild", [
-    { name: "김근무", job: "리뷰어" },
-    { name: "김종료", job: "멘토" },
+  const named = records.syncRosterPeople("guild", [
+    { name: "김근무", job: "리뷰어", cohort: "4기", phone: "010-3333-3333" },
+    { name: "김종료", job: "멘토", cohort: "4기", phone: "01077777777" },
+    { name: "홍길동", job: "리뷰어", cohort: "3기", phone: "01011111111" },
+    { name: "홍길동", job: "리뷰어", cohort: "4기", phone: "01011111111" },
+    { name: "홍길동", job: "리뷰어", cohort: "4기", phone: "01022222222" },
   ]);
+  if (named[0].name !== "김근무" || named[2].name !== "홍길동" || named[3].name !== "홍길동A" || named[4].name !== "홍길동B") {
+    throw new Error("동명이인에게 글자를 붙이지 못했습니다.");
+  }
+  const kept = records.syncRosterPeople("guild", [
+    { name: "홍길동", job: "리뷰어", cohort: "4기", phone: "01022222222" },
+    { name: "홍길동", job: "리뷰어", cohort: "4기", phone: "01088888888" },
+  ]);
+  if (kept[0].name !== "홍길동B" || kept[1].name !== "홍길동C") {
+    throw new Error("기존 글자를 유지하지 못했거나 빠진 글자를 다시 썼습니다.");
+  }
+  const activeRoster = records.syncRosterPeople("guild", [
+    { name: "김근무", job: "리뷰어", cohort: "4기", phone: "01033333333" },
+    { name: "홍길동", job: "리뷰어", cohort: "4기", phone: "01011111111" },
+    { name: "홍길동", job: "리뷰어", cohort: "3기", phone: "01011111111" },
+  ]);
+  if (
+    activeRoster[0].name !== "김근무" ||
+    records.findReporter("guild", { nickname: "홍길동", job: "리뷰어" })?.cohort !== "4기" ||
+    records.findReporter("guild", { nickname: "홍길동A", job: "리뷰어" })?.cohort !== "4기"
+  ) {
+    throw new Error("현재 명단의 마지막 회차로 닉네임을 찾지 못했습니다.");
+  }
   records.recordReport({
     guildId: "guild",
     name: "김근무",
@@ -391,17 +503,26 @@ try {
   if (summed[0].minutes !== 570 || logs.length !== 2) {
     throw new Error("마감 보고의 근무로그와 합산시간이 저장되지 않았습니다.");
   }
-  records.syncPeople("guild", [{ name: "김근무", job: "기획" }]);
   const people = records.listPeople("guild");
   const working = people.find((person) => person.name === "김근무");
   const ended = people.find((person) => person.name === "김종료");
-  if (!working?.active || working.job !== "기획" || ended?.active) {
+  if (!working?.active || working.nickname !== "김근무" || ended?.active) {
     throw new Error("명단 시트 기준으로 수강생 목록을 갱신하지 못했습니다.");
+  }
+  const mixed = records.listTable("guild", "person", "(닉네임=김근무 또는 닉네임=김종료) 그리고 회차=4기");
+  if (mixed.rows?.length !== 2) {
+    throw new Error("또는와 그리고를 섞은 조회가 맞지 않습니다.");
+  }
+  const queried = records.listTable("guild", "person", "닉네임=김근무, 상태=활성");
+  const missed = records.listTable("guild", "person", "닉네임=없는사람");
+  const unknown = records.listTable("guild", "person", "나이=1");
+  if (queried.rows?.length !== 1 || missed.rows?.length !== 0 || !unknown.error) {
+    throw new Error("표 조건 조회가 닉네임과 상태를 거르지 못했습니다.");
   }
   records.recordReport({
     guildId: "guild",
     name: "김근무",
-    job: "기획",
+    job: "리뷰어",
     reportedAt: "2026.11.16 09:00",
     reportType: "일일 업무 보고",
     content: "월요일",
@@ -415,7 +536,7 @@ try {
   const mondayClose = records.recordReport({
     guildId: "guild",
     name: "김근무",
-    job: "기획",
+    job: "리뷰어",
     reportedAt: "2026.11.16 18:00",
     reportType: "일일 마감 보고",
     content: "월요일 마감",
@@ -429,7 +550,7 @@ try {
   records.recordReport({
     guildId: "guild",
     name: "김근무",
-    job: "기획",
+    job: "리뷰어",
     reportedAt: "2026.11.15 09:00",
     reportType: "일일 업무 보고",
     content: "지난주",
@@ -443,7 +564,7 @@ try {
   records.recordReport({
     guildId: "guild",
     name: "김근무",
-    job: "기획",
+    job: "리뷰어",
     reportedAt: "2026.11.15 10:00",
     reportType: "일일 마감 보고",
     content: "지난주 마감",
@@ -464,7 +585,19 @@ try {
     throw new Error("월요일부터 일요일까지 근무시간을 합치지 못했습니다.");
   }
   const shown = applyStoredHours(
-    [{ name: "김근무", job: "기획", status: "미출근", clockIn: "-", clockOut: "-", judgedAt: "-", corrected: false, absent: false }],
+    [
+      {
+        name: summed[0].name,
+        job: summed[0].job,
+        cohort: summed[0].cohort,
+        status: "미출근",
+        clockIn: "-",
+        clockOut: "-",
+        judgedAt: "-",
+        corrected: false,
+        absent: false,
+      },
+    ],
     summed,
     week,
   );
@@ -483,6 +616,30 @@ try {
   }
 } finally {
   fs.rmSync(recordsDir, { recursive: true, force: true });
+}
+const mixedDir = fs.mkdtempSync(path.join(os.tmpdir(), "report-bot-mixed-"));
+try {
+  const mixed = openRecords(path.join(mixedDir, "records.sqlite"));
+  mixed.syncRosterPeople("guild", [
+    { name: "송준호", job: "수습 연구원", cohort: "1기", phone: "01001010101" },
+    { name: "송준호", job: "조교", cohort: "6기", phone: "01012345678" },
+    { name: "송준호", job: "조교", cohort: "10기", phone: "00012345678" },
+  ]);
+  const trainee = mixed.findReporter("guild", { nickname: "송준호", job: "수습 연구원" });
+  const assistant = mixed.findReporter("guild", { nickname: "송준호", job: "조교" });
+  const assistantLetter = mixed.findReporter("guild", { nickname: "송준호A", job: "조교" });
+  if (trainee?.cohort !== "1기" || assistant?.cohort !== "10기" || assistantLetter?.cohort !== "10기") {
+    throw new Error("다른 직무의 높은 회차 때문에 닉네임을 놓쳤습니다.");
+  }
+  const doubled = mixed.syncRosterPeople("guild", [
+    { name: "송준호", job: "조교", cohort: "10기", phone: "00012345678" },
+    { name: "송준호", job: "조교", cohort: "10기", phone: "00099999999" },
+  ]);
+  if (doubled[0].name !== "송준호A" || doubled[1].name !== "송준호B" || mixed.findReporter("guild", { nickname: "송준호", job: "조교" })) {
+    throw new Error("같은 직무와 회차의 동명이인에게 글자를 붙이지 못했습니다.");
+  }
+} finally {
+  fs.rmSync(mixedDir, { recursive: true, force: true });
 }
 
 console.log("확인 완료");

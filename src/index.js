@@ -34,7 +34,7 @@ import {
   toBulletList,
 } from "./format.js";
 import { buildModal } from "./modal.js";
-import { displayNameKey } from "./match.js";
+import { displayNameKey, jobFromRoles } from "./match.js";
 import { ensurePanel } from "./panel.js";
 import { findReport } from "./reports.js";
 import { createWorkbook } from "./sheets.js";
@@ -96,18 +96,44 @@ const setSheetCommand = new SlashCommandBuilder()
 
 const setRosterCommand = new SlashCommandBuilder()
   .setName("setroster")
-  .setDescription("명단 시트에서 이름, 직무, 근무상태를 읽을 열을 저장합니다.")
+  .setDescription("명단 시트에서 이름, 직무, 회차, 전화번호, 근무상태를 읽을 열을 저장합니다.")
   .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels)
   .addIntegerOption((option) => option.setName("name").setDescription("이름 열 번호. A열은 1").setRequired(true).setMinValue(1))
   .addIntegerOption((option) => option.setName("job").setDescription("직무 열 번호. A열은 1").setRequired(true).setMinValue(1))
   .addIntegerOption((option) =>
     option.setName("status").setDescription("근무상태 열 번호. A열은 1").setRequired(true).setMinValue(1),
   )
+  .addIntegerOption((option) => option.setName("cohort").setDescription("회차 열 번호. A열은 1").setRequired(true).setMinValue(1))
+  .addIntegerOption((option) =>
+    option.setName("phone").setDescription("전화번호 열 번호. A열은 1").setRequired(true).setMinValue(1),
+  )
   .addIntegerOption((option) =>
     option.setName("header").setDescription("헤더 행 번호. 비우면 10").setRequired(false).setMinValue(1),
   )
   .addStringOption((option) =>
     option.setName("active").setDescription("대시보드에 넣을 근무상태 값. 비우면 근무중").setRequired(false),
+  );
+
+const tableCommand = new SlashCommandBuilder()
+  .setName("table")
+  .setDescription("이 서버 DB 표를 조회합니다.")
+  .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels)
+  .addStringOption((option) =>
+    option
+      .setName("name")
+      .setDescription("테이블명")
+      .setRequired(true)
+      .addChoices(
+        { name: "person (수강생)", value: "person" },
+        { name: "work_log (근무로그)", value: "work_log" },
+        { name: "work_hours (합산시간)", value: "work_hours" },
+      ),
+  )
+  .addStringOption((option) =>
+    option
+      .setName("query")
+      .setDescription("비우면 전체. 예: (닉네임=송준호A 또는 닉네임=송준호B) 그리고 회차=1기")
+      .setRequired(false),
   );
 
 const settingsCommand = new SlashCommandBuilder()
@@ -120,6 +146,7 @@ const commands = [
   setChannelCommand.toJSON(),
   setSheetCommand.toJSON(),
   settingsCommand.toJSON(),
+  tableCommand.toJSON(),
   setRosterCommand.toJSON(),
   flushCommand.toJSON(),
   reloadCommand.toJSON(),
@@ -238,6 +265,39 @@ client.on(Events.InteractionCreate, async (interaction) => {
       return;
     }
 
+    if (interaction.isChatInputCommand() && interaction.commandName === "table") {
+      if (!interaction.guildId) {
+        await interaction.reply({ content: "서버 안에서 실행해 주세요.", flags: MessageFlags.Ephemeral });
+        return;
+      }
+      const workbook = workbookFor(interaction);
+      if (!workbook) {
+        await interaction.reply({
+          content: missingSettingsMessage(interaction.guildId),
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      const table = workbook.listTable(
+        interaction.options.getString("name", true),
+        interaction.options.getString("query") || "",
+      );
+      if (!table) {
+        await interaction.reply({ content: "조회할 수 있는 표가 아닙니다.", flags: MessageFlags.Ephemeral });
+        return;
+      }
+      if (table.error) {
+        await interaction.reply({ content: table.error, flags: MessageFlags.Ephemeral });
+        return;
+      }
+      const chunks = describeTable(table);
+      await interaction.reply({ content: chunks[0], flags: MessageFlags.Ephemeral });
+      for (const chunk of chunks.slice(1)) {
+        await interaction.followUp({ content: chunk, flags: MessageFlags.Ephemeral });
+      }
+      return;
+    }
+
     if (interaction.isChatInputCommand() && interaction.commandName === "settings") {
       if (!interaction.guildId) {
         await interaction.reply({ content: "서버 안에서 실행해 주세요.", flags: MessageFlags.Ephemeral });
@@ -284,12 +344,14 @@ client.on(Events.InteractionCreate, async (interaction) => {
         nameColumn: interaction.options.getInteger("name", true),
         jobColumn: interaction.options.getInteger("job", true),
         statusColumn: interaction.options.getInteger("status", true),
+        cohortColumn: interaction.options.getInteger("cohort", true),
+        phoneColumn: interaction.options.getInteger("phone", true),
         headerRow: interaction.options.getInteger("header") ?? 10,
         activeStatus: interaction.options.getString("active") || "근무중",
       });
       resetWorkbook(interaction.guildId);
       await interaction.reply({
-        content: `명단은 ${saved.roster.headerRow}행 헤더에서 이름 ${saved.roster.nameColumn}열, 직무 ${saved.roster.jobColumn}열, 근무상태 ${saved.roster.statusColumn}열을 읽습니다. 넣을 값은 ${saved.roster.activeStatus}입니다.`,
+        content: `명단은 ${saved.roster.headerRow}행 헤더에서 이름 ${saved.roster.nameColumn}열, 직무 ${saved.roster.jobColumn}열, 회차 ${saved.roster.cohortColumn}열, 전화번호 ${saved.roster.phoneColumn}열, 근무상태 ${saved.roster.statusColumn}열을 읽습니다. 넣을 값은 ${saved.roster.activeStatus}입니다.`,
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -388,7 +450,15 @@ async function submitReport(interaction) {
     ? `${openedDate.slice(0, 10)} ${correctionLabel} ${correctionTime ?? "-"}`
     : openedDate;
   const content = interaction.fields.getTextInputValue("content").trim();
-  const nickname = interaction.member?.displayName || interaction.user.globalName || interaction.user.username;
+  const reporter = readReporter(interaction);
+  if (reporter.error) {
+    await interaction.reply({
+      content: reporter.error,
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  const nickname = reporter.displayName;
   const workbook = workbookFor(interaction);
   if (!workbook) {
     await interaction.reply({
@@ -404,7 +474,7 @@ async function submitReport(interaction) {
     });
     return;
   }
-  const role = workbook.roleForNickname(nickname);
+  const role = workbook.roleForNickname(nickname, reporter.job);
 
   if (report.correctionChoice && !correctionTime) {
     await interaction.reply({
@@ -525,6 +595,7 @@ async function submitReport(interaction) {
           ]
         : null,
       nickname,
+      job: reporter.job,
       patch: shouldUpdateDashboard
         ? attendancePatch(report.id, reportDate, { type: correctionType, time: correctionTime })
         : null,
@@ -557,8 +628,15 @@ async function roleFromDashboard(interaction) {
     });
     return null;
   }
-  const nickname = interaction.member?.displayName || interaction.user.globalName || interaction.user.username;
-  const role = workbook.roleForNickname(nickname);
+  const reporter = readReporter(interaction);
+  if (reporter.error) {
+    await interaction.reply({
+      content: reporter.error,
+      flags: MessageFlags.Ephemeral,
+    });
+    return null;
+  }
+  const role = workbook.roleForNickname(reporter.displayName, reporter.job);
   if (!role) {
     await interaction.reply({
       content: "대시보드에서 닉네임과 일치하는 역할을 찾지 못했습니다.",
@@ -567,6 +645,31 @@ async function roleFromDashboard(interaction) {
     return null;
   }
   return role;
+}
+
+function memberRoleNames(interaction) {
+  const cached = interaction.member?.roles?.cache;
+  if (cached?.values) {
+    return [...cached.values()].map((role) => role?.name).filter(Boolean);
+  }
+  const ids = Array.isArray(interaction.member?.roles) ? interaction.member.roles : [];
+  return ids.map((id) => interaction.guild?.roles?.cache?.get(id)?.name).filter(Boolean);
+}
+
+function readReporter(interaction) {
+  const displayName = interaction.member?.displayName || interaction.user.globalName || interaction.user.username;
+  const text = String(displayName ?? "").trim();
+  if (text.indexOf("_") <= 0) {
+    return { error: "닉네임은 `홍길동A_...` 형식이어야 합니다." };
+  }
+  const job = jobFromRoles(memberRoleNames(interaction));
+  if (job.status === "missing") {
+    return { error: "`러닝헬퍼 - 직무` 역할이 없습니다." };
+  }
+  if (job.status === "ambiguous") {
+    return { error: `러닝헬퍼 직무 역할이 둘 이상입니다: ${job.jobs.join(", ")}` };
+  }
+  return { displayName, job: job.job };
 }
 
 function correctionPromptKey(interaction) {
@@ -612,6 +715,30 @@ async function replyError(interaction, content) {
     return;
   }
   await interaction.reply({ content, flags: MessageFlags.Ephemeral }).catch(() => {});
+}
+
+function describeTable(table) {
+  const lines =
+    table.rows.length === 0
+      ? [`${table.label} 표가 비어 있습니다.`]
+      : [`${table.label} ${table.rows.length}건`, table.columns.join(" | "), ...table.rows.map((row) => row.join(" | "))];
+  const chunks = [];
+  let current = "";
+  for (const line of lines) {
+    const next = current ? `${current}\n${line}` : line;
+    if (next.length > 1900) {
+      if (current) {
+        chunks.push(current);
+      }
+      current = line;
+    } else {
+      current = next;
+    }
+  }
+  if (current) {
+    chunks.push(current);
+  }
+  return chunks;
 }
 
 function actorLabel(interaction) {

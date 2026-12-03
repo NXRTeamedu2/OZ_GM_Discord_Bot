@@ -29,6 +29,8 @@ export function createGuildSettings(envConfig) {
       nameColumn: null,
       jobColumn: null,
       statusColumn: null,
+      cohortColumn: null,
+      phoneColumn: null,
       activeStatus: null,
     },
     roles: [...envConfig.roles],
@@ -45,6 +47,8 @@ export function rosterIndexes(roster = {}) {
     nameIndex: columnIndex(roster.nameColumn),
     jobIndex: columnIndex(roster.jobColumn),
     statusIndex: columnIndex(roster.statusColumn),
+    cohortIndex: columnIndex(roster.cohortColumn),
+    phoneIndex: columnIndex(roster.phoneColumn),
     activeStatus: roster.activeStatus ? String(roster.activeStatus) : null,
   };
 }
@@ -69,7 +73,14 @@ export function missingGuildSettings(settings, { channelType } = {}) {
   if (!sheets.rosterSpreadsheetId || !hasGid(sheets.rosterSheetId)) {
     missing.push("명단 시트");
   }
-  if (!roster.nameColumn || !roster.jobColumn || !roster.statusColumn || !roster.headerRow) {
+  if (
+    !roster.nameColumn ||
+    !roster.jobColumn ||
+    !roster.statusColumn ||
+    !roster.cohortColumn ||
+    !roster.phoneColumn ||
+    !roster.headerRow
+  ) {
     missing.push("명단 열");
   }
   if (channelType && !settings?.channels?.[channelType]) {
@@ -170,6 +181,8 @@ export function setGuildRoster(guildId, envConfig, roster) {
     nameColumn: Number(roster.nameColumn),
     jobColumn: Number(roster.jobColumn),
     statusColumn: Number(roster.statusColumn),
+    cohortColumn: Number(roster.cohortColumn),
+    phoneColumn: Number(roster.phoneColumn),
     activeStatus: String(roster.activeStatus || settings.roster.activeStatus || "근무중"),
   };
   writeGuild(guildId, settings);
@@ -209,10 +222,17 @@ function channelText(channelId) {
 }
 
 function rosterText(roster) {
-  if (!roster.nameColumn || !roster.jobColumn || !roster.statusColumn || !roster.headerRow) {
+  if (
+    !roster.nameColumn ||
+    !roster.jobColumn ||
+    !roster.statusColumn ||
+    !roster.cohortColumn ||
+    !roster.phoneColumn ||
+    !roster.headerRow
+  ) {
     return "없음";
   }
-  return `헤더 ${roster.headerRow}행, 이름 ${roster.nameColumn}열, 직무 ${roster.jobColumn}열, 근무상태 ${roster.statusColumn}열, 값 ${roster.activeStatus || "없음"}`;
+  return `헤더 ${roster.headerRow}행, 이름 ${roster.nameColumn}열, 직무 ${roster.jobColumn}열, 회차 ${roster.cohortColumn}열, 전화번호 ${roster.phoneColumn}열, 근무상태 ${roster.statusColumn}열, 값 ${roster.activeStatus || "없음"}`;
 }
 
 function channelLabel(type) {
